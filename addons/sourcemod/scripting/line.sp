@@ -108,6 +108,7 @@ Cookie gC_LineCookieShapeDuck = null;
 Cookie gC_LineCookieIgnorez = null;
 Cookie gC_LineCookieDrawBack = null;
 Cookie gC_LineCookieDrawAhead = null;
+Cookie gC_LineCookieAutoStyle = null;
 
 // Client Settings
 bool gB_ClientLineEnabled[MAXPLAYERS+1];
@@ -118,6 +119,7 @@ bool gB_ClientPartialPath[MAXPLAYERS+1];
 int gI_ClientLineStyle[MAXPLAYERS+1];
 int gI_ClientLineTrack[MAXPLAYERS+1];
 bool gB_ClientIgnorez[MAXPLAYERS+1];
+bool gB_ClientAutoStyle[MAXPLAYERS+1];
 
 // Per-player draw distances
 int gI_ClientDrawBack[MAXPLAYERS+1];
@@ -177,6 +179,7 @@ public void OnPluginStart()
     gC_LineCookieIgnorez = new Cookie("line_ignorez", "Ignorez", CookieAccess_Protected);
     gC_LineCookieDrawBack = new Cookie("line_draw_back", "Frames to draw backwards", CookieAccess_Protected);
     gC_LineCookieDrawAhead = new Cookie("line_draw_ahead", "Frames to draw forward", CookieAccess_Protected);
+	 gC_LineCookieAutoStyle = new Cookie("line_auto_style", "Auto style detection", CookieAccess_Protected);
 
     // ConVars
     gCV_DrawBackDefault = new Convar("line_draw_back_default", "16", "Default number of frames rendered backwards", 0, true, 0.0);
@@ -309,7 +312,7 @@ public void OnClientPutInServer(int client)
         SetClientLineDefaults(client);
     }
 
-    gI_ClientLineStyle[client] = NextStyleForLine(client, true);
+    gI_ClientLineStyle[client] = GetAutoStyleForLine(client);
 }
 
 public void Shavit_OnReplaysLoaded()
@@ -337,9 +340,19 @@ void InitReplayData()
 
     for (int client = 1; client <= MaxClients; client++)
     {
+        if (!IsValidClient(client) || IsFakeClient(client))
+        {
+            continue;
+        }
+
+        if (gB_ClientAutoStyle[client])
+        {
+            continue;
+        }
+
         if ((gA_ReplayFrames[gI_ClientLineStyle[client]][gI_ClientLineTrack[client]] == null))
         {
-            gI_ClientLineStyle[client] = NextStyleForLine(client, true);
+            gI_ClientLineStyle[client] = GetAutoStyleForLine(client);
         }
     }
 }
@@ -891,9 +904,10 @@ void OpenLineMainMenu(int client, int displayAt = 0)
     menu.SetTitle("Line Menu\n \n");
     menu.AddItem("e", gB_ClientLineEnabled[client] ? "Enabled: [+]\n \nMain Settings\n \n" : "Enabled: [-]\n \nMain Settings\n \n");
 
+    int effectiveStyle = GetEffectiveLineStyle(client);
     char buff[64];
-    Shavit_GetStyleStrings(gI_ClientLineStyle[client], sStyleName, buff, sizeof(buff));
-    Format(buff, sizeof(buff), "Style: [%s]", buff);
+    Shavit_GetStyleStrings(effectiveStyle, sStyleName, buff, sizeof(buff));
+    Format(buff, sizeof(buff), "Style: [%s%s]", gB_ClientAutoStyle[client] ? "Auto: " : "", buff);
     menu.AddItem("s", buff);
     menu.AddItem("m", (gI_ClientLineShape[client] == view_as<int>(Shape_Square)) ? "Shape: [Square]" : "Shape: [Circle]");
 
@@ -1083,6 +1097,11 @@ void OpenStyleMenu(int client, int displayAt = 0)
     Menu menu = new Menu(StyleMenu_Handler);
     menu.SetTitle("Choose style for line\n \n");
 
+    char autoBuff[64], autoName[48];
+    Shavit_GetStyleStrings(Shavit_GetBhopStyle(client), sStyleName, autoName, sizeof(autoName));
+    FormatEx(autoBuff, sizeof(autoBuff), "Auto Detection (%s)", autoName);
+    menu.AddItem("-1", autoBuff, gB_ClientAutoStyle[client] ? ITEMDRAW_DISABLED : ITEMDRAW_DEFAULT);
+
     char buff[64], indx[4];
     for (int i = 0; i < Shavit_GetStyleCount(); i++)
     {
@@ -1090,7 +1109,8 @@ void OpenStyleMenu(int client, int displayAt = 0)
         {
             Format(indx, sizeof(indx), "%d", i);
             Shavit_GetStyleStrings(i, sStyleName, buff, sizeof(buff));
-            menu.AddItem(indx, buff, (gI_ClientLineStyle[client] == i) ? ITEMDRAW_DISABLED : ITEMDRAW_DEFAULT);
+            bool selected = !gB_ClientAutoStyle[client] && (gI_ClientLineStyle[client] == i);
+            menu.AddItem(indx, buff, selected ? ITEMDRAW_DISABLED : ITEMDRAW_DEFAULT);
         }
     }
 
@@ -1109,9 +1129,18 @@ public int StyleMenu_Handler(Menu menu, MenuAction action, int client, int item)
             menu.GetItem(item, info, sizeof(info));
 
             int style = StringToInt(info);
-            gI_ClientLineStyle[client] = style;
+            if (style == -1)
+            {
+                gB_ClientAutoStyle[client] = true;
+            }
+            else
+            {
+                gB_ClientAutoStyle[client] = false;
+                gI_ClientLineStyle[client] = style;
+            }
 
-            OpenStyleMenu(client, (gI_ClientLineStyle[client] / 7) * 7);
+            SaveClientLineCookies(client);
+            OpenStyleMenu(client, 0);
         }
         case MenuAction_Cancel:
         {
@@ -1574,6 +1603,9 @@ public void OnClientCookiesCached(int client)
     {
         gI_ClientDrawAhead[client] = ClampFrameRangeAhead(StringToInt(buff));
     }
+
+	 gC_LineCookieAutoStyle.Get(client, buff, sizeof(buff));
+    gB_ClientAutoStyle[client] = (buff[0] == '\0') ? true : (StringToInt(buff) != 0);
 }
 
 void SetClientLineDefaults(int client)
@@ -1584,7 +1616,7 @@ void SetClientLineDefaults(int client)
     gB_ClientLineZLerp[client] = false;
     gB_ClientIgnorez[client] = false;
     gB_ClientPartialPath[client] = true;
-    gI_ClientLineStyle[client] = NextStyleForLine(client, true);
+    gI_ClientLineStyle[client] = GetAutoStyleForLine(client);
     gI_ClientLineTrack[client] = 0;
     gF_ClientLineWidth[client] = 0.4;
     gF_ClientLineGroundWidth[client] = 0.4;
@@ -1596,6 +1628,7 @@ void SetClientLineDefaults(int client)
     gI_ClientShapeNoDuckColorIdx[client] = ClampColorIndex(0);
     gI_ClientDrawBack[client] = gCV_DrawBackDefault.IntValue;
     gI_ClientDrawAhead[client] = gCV_DrawAheadDefault.IntValue;
+	 gB_ClientAutoStyle[client] = true;
 }
 
 void SaveClientLineCookies(int client)
@@ -1636,6 +1669,9 @@ void SaveClientLineCookies(int client)
 
     IntToString(gI_ClientDrawAhead[client], buff, sizeof(buff));
     gC_LineCookieDrawAhead.Set(client, buff);
+
+	 IntToString(gB_ClientAutoStyle[client], buff, sizeof(buff));
+    gC_LineCookieAutoStyle.Set(client, buff);
 }
 
 void GetColorRGBAFromIndex(int idx, int outRGBA[4])
@@ -1825,17 +1861,33 @@ bool CookieIsEmpty(int client, Cookie c)
     return (buff[0] == '\0');
 }
 
-int NextStyleForLine(int client, bool init = false)
+int GetAutoStyleForLine(int client)
 {
-    for (int i = (init ? 0 : gI_ClientLineStyle[client] + 1); i < STYLE_LIMIT; i++)
+    int current = Shavit_GetBhopStyle(client);
+    ArrayList list = gA_ReplayFrames[current][gI_ClientLineTrack[client]];
+
+    if (list != null && list.Length > 0)
     {
-        if ((gA_ReplayFrames[i][gI_ClientLineTrack[client]] != null) && (gA_ReplayFrames[i][gI_ClientLineTrack[client]].Length > 0))
-        {
-            return i;
-        }
+        return current;
     }
 
     return 0;
+}
+
+int GetEffectiveLineStyle(int client)
+{
+    return gB_ClientAutoStyle[client] ? GetAutoStyleForLine(client) : gI_ClientLineStyle[client];
+}
+
+public void Shavit_OnStyleChanged(int client, int oldstyle, int newstyle, int track)
+{
+    if (!IsValidClient(client) || IsFakeClient(client))
+    {
+        return;
+    }
+
+    gI_ClientLineStyle[client] = GetAutoStyleForLine(client);
+    SaveClientLineCookies(client);
 }
 
 stock void Capitalize(char[] str, bool toLower = false)
